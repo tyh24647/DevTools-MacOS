@@ -151,13 +151,8 @@ enum MediaExporter {
         defer {
             try? FileManager.default.removeItem(at: pending)
         }
-        exporter.outputURL = pending
-        exporter.outputFileType = type
         exporter.shouldOptimizeForNetworkUse = true
-        await exporter.export()
-        guard exporter.status == .completed else {
-            throw exporter.error ?? MediaFailure.invalid("Video conversion did not complete.")
-        }
+        try await exporter.export(to: pending, as: type)
         try FileManager.default.moveItem(at: pending, to: destination)
     }
 

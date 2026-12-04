@@ -2004,9 +2004,10 @@ private struct DetectedMediaRow: View {
             // Decode a muted opening frame instead, without adding a visible player.
             if thumbnail == nil, source.hls, !Task.isCancelled {
                 let item = AVPlayerItem(asset: asset)
-                let output = AVPlayerItemVideoOutput(pixelBufferAttributes: [
+                let attributes = CVPixelBuffer.Attributes(rawAttributes: [
                     kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
                 ])
+                let output = AVPlayerItemVideoOutput(pixelBufferAttributes: attributes)
                 item.add(output)
                 let player = AVPlayer(playerItem: item)
                 player.isMuted = true
@@ -2014,8 +2015,9 @@ private struct DetectedMediaRow: View {
                 defer { player.pause(); player.replaceCurrentItem(with: nil); item.remove(output) }
                 for _ in 0..<80 {
                     guard !Task.isCancelled else { return }
-                    if let buffer = output.copyPixelBuffer(forItemTime: item.currentTime(), itemTimeForDisplay: nil) {
-                        let frame = CIImage(cvPixelBuffer: buffer)
+                    let result = output.pixelBufferAndDisplayTime(forItemTime: item.currentTime())
+                    if let buffer = result.pixelBuffer {
+                        let frame = buffer.withUnsafeBuffer { CIImage(cvPixelBuffer: $0) }
                         let scale = min(288 / frame.extent.width, 162 / frame.extent.height, 1)
                         let small = frame.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
                         if let cgImage = CIContext().createCGImage(small, from: small.extent) {
