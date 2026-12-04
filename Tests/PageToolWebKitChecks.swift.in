@@ -1,0 +1,84 @@
+import AppKit
+import WebKit
+import Foundation
+
+struct TestConfiguration { var consoleTourCompleted = false }
+final class SharedStore {
+    static let shared = SharedStore()
+    func update(_ edit: (inout TestConfiguration) -> Void) throws { var config = TestConfiguration(); edit(&config) }
+}
+final class Handler: NSObject, WKScriptMessageHandlerWithReply {
+    let webView: WKWebView
+    init(_ view: WKWebView) { webView = view }
+    var notice: String?
+    static func normalizedURL(_ text: String) -> URL? { URL(string: text) }
+    func newTab(url: URL) { fatalError("A legacy link unexpectedly attempted navigation") }
+    // ACTUAL_RELEASE_HANDLER
+    // ACTUAL_LINK_HANDLER
+}
+final class Runner: NSObject, WKNavigationDelegate {
+    var view: WKWebView!
+    var handler: Handler!
+    func begin() {
+        let root = URL(fileURLWithPath: CommandLine.arguments[1])
+        func asset(_ name: String) -> String { try! String(contentsOf: root.appendingPathComponent("BrowserResources/" + name), encoding: .utf8) }
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        view = WKWebView(frame: NSRect(x: 0,y: 0,width: 400,height: 600), configuration: config)
+        handler = Handler(view)
+        for host in ["download", "open-download", "stop-download", "record"] {
+            handler.notice = nil
+            handler.handle(URL(string: "devtools://\(host)?url=https%3A%2F%2Fexample.com%2Fvideo.mp4")!)
+            precondition(handler.notice == "Unsupported DevTools link.", "Legacy deep link accepted")
+        }
+        print("Passed actual release deep-link handler checks: download/open/stop/record all rejected.")
+        config.userContentController.addScriptMessageHandler(handler, contentWorld: .world(name: "DevToolsBridge"), name: "dtMedia")
+        config.userContentController.addUserScript(WKUserScript(source: asset("native-bridge.js"), injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .world(name:"DevToolsBridge")))
+        config.userContentController.addUserScript(WKUserScript(source: """
+            Promise.all(['save','stop','blob-start','media-discovery'].map(async type => {
+                try { await webkit.messageHandlers.dtMedia.postMessage({type,url:'https://example.com/video.mp4'}); return 'unexpected success'; }
+                catch(error) { return error.message; }
+            })).then(results => document.documentElement.dataset.forcedBridge=JSON.stringify(results));
+            """, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .world(name:"DevToolsBridge")))
+        let source = """
+        globalThis.privateToolSecret = 'first tool';
+        document.documentElement.dataset.toolRan='yes';
+        document.documentElement.dataset.directNative=typeof globalThis.webkit?.messageHandlers?.dtMedia;
+        document.documentElement.dataset.pageSecret=typeof globalThis.pageSecret;
+        addEventListener('message', event => {
+            if(event.data?.channel==='devtools-media-reply' && event.data.id==='attempt-save') {
+                document.documentElement.dataset.mediaReply=event.data.error || 'unexpected success';
+            }
+        });
+        window.postMessage({channel:'devtools-media-request',id:'attempt-save',payload:{type:'save',url:'https://example.com/video.mp4'}}, '*');
+        """
+        let row: [String:Any] = ["id":"test","enabled":true,"kind":"userscript","name":"Isolation test","source":source,"website":"https://example.com"]
+        let sibling: [String:Any] = ["id":"sibling","enabled":true,"kind":"userscript","name":"Sibling world test","source":"document.documentElement.dataset.siblingSecret = typeof globalThis.privateToolSecret;","website":"https://example.com"]
+        let siblingRows = String(data: try! JSONSerialization.data(withJSONObject:[sibling]),encoding:.utf8)!
+        let siblingRuntime = asset("rule-engine.js") + "\n" + asset("page-tools.js") + "(\(siblingRows),{enabled:true,runEverywhere:true,lists:[]});"
+        let rows = String(data: try! JSONSerialization.data(withJSONObject:[row]),encoding:.utf8)!
+        let runtime = asset("rule-engine.js") + "\n" + asset("page-tools.js") + "(\(rows),{enabled:true,runEverywhere:true,lists:[]});"
+        config.userContentController.addUserScript(WKUserScript(source: "globalThis.pageSecret='private page value';", injectionTime:.atDocumentStart,forMainFrameOnly:true,in:.page))
+        config.userContentController.addUserScript(WKUserScript(source:runtime,injectionTime:.atDocumentEnd,forMainFrameOnly:true,in:.world(name:"DevToolsPageTool-test")))
+        config.userContentController.addUserScript(WKUserScript(source:siblingRuntime,injectionTime:.atDocumentEnd,forMainFrameOnly:true,in:.world(name:"DevToolsPageTool-sibling")))
+        view.navigationDelegate = self
+        view.load(URLRequest(url:URL(string:"https://example.com")!))
+        DispatchQueue.main.asyncAfter(deadline:.now()+30) { print("FAIL: WebKit check timed out"); exit(1) }
+    }
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        DispatchQueue.main.asyncAfter(deadline:.now()+2) {
+            webView.evaluateJavaScript("JSON.stringify(document.documentElement.dataset)") { value,error in
+                guard error == nil, let text = value as? String, let data = text.data(using:.utf8), let result = try? JSONSerialization.jsonObject(with:data) as? [String:String] else { print("FAIL: Missing runtime result"); exit(1) }
+                guard result["toolRan"] == "yes", result["directNative"] == "undefined", result["pageSecret"] == "undefined", result["siblingSecret"] == "undefined", result["forcedBridge"] == "[\"Unsupported request.\",\"Unsupported request.\",\"Unsupported request.\",\"Unsupported request.\"]" else { print("FAIL: \(result)"); exit(1) }
+                print("Passed live WebKit check: approved tool executed, page/sibling globals and direct native handlers isolated, legacy media requests rejected by the actual release handler.")
+                exit(0)
+            }
+        }
+    }
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { print("FAIL: \(error)"); exit(1) }
+}
+let app = NSApplication.shared
+app.setActivationPolicy(.prohibited)
+let runner = Runner()
+runner.begin()
+app.run()

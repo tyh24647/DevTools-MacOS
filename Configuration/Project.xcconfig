@@ -1,0 +1,16 @@
+// Set your team in Xcode or in Developer.xcconfig. All targets inherit these identifiers.
+DT_BUNDLE_PREFIX = com.tyh24647.DevTools
+DT_APP_GROUP = group.com.tyh24647.DevTools
+DEVELOPMENT_TEAM =
+CODE_SIGN_STYLE = Automatic
+IPHONEOS_DEPLOYMENT_TARGET = 17.5
+SWIFT_VERSION = 5.0
+SWIFT_STRICT_CONCURRENCY = targeted
+MARKETING_VERSION = 1.0.0
+CURRENT_PROJECT_VERSION = 5
+TARGETED_DEVICE_FAMILY = 1,2
+SUPPORTS_MACCATALYST = NO
+SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO
+// The review resource phase removes deferred scripts from the copied bundle before signing.
+ENABLE_USER_SCRIPT_SANDBOXING = NO
+#include? "Developer.xcconfig"
